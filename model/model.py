@@ -1,5 +1,6 @@
 from transformers import PretrainedConfig
-
+import torch
+import torch.nn as nn
 
 class MokioMindConfig(PretrainedConfig):
     model_type = "mokiomind"
@@ -71,7 +72,14 @@ class MokioMindConfig(PretrainedConfig):
             else None
         )
 import torch
+import math
 import torch.nn as nn
+from torch.nn import init
+from typing import Optional, Tuple, List, Union
+import torch.nn.functional as F
+from transformers.activations import ACT2FN
+from transformers import PreTrainedModel, GenerationMixin, PretrainedConfig
+from transformers.modeling_outputs import CausalLMOutputWithPast
 #继承nn.Moudle类
 class RMSNorm(nn.Module):
 
@@ -82,13 +90,90 @@ class RMSNorm(nn.Module):
         self.eps=eps
         self.weight=nn.Parameter(torch.ones(dim))
     
-
 #norm
     def _norm(self,x):
         return torch.rsqrt(x.pow(2).mean(-1,keepdim=True)+self.eps)
     def forward(self,x):
         return self.weight*self._norm(x.float()).type_as(x)*x
     
-#forward
+def precompute_freqs(
+    dim: int,
+    end: int = int(32 * 1024),
+    rope_base: float = 1e6,
+    rope_scaling: Optional[dict] = None,
+):
+    #初始化rope频率:1/rope_base^(2i/d)，freqs是d/2
+    freqs,attn_factor=(1.0/(rope_base**(torch.arange(0,dim,2).float()/dim)),1.0)
+
+    if rope_scaling is not None:
+        # 2. 从配置字典中提取 YaRN 的超参数
+        # orig_max: 模型预训练时的原始最大长度（例如 Llama-2 是 2048 或 4096）
+        # factor: 要扩展的倍数 s (比如从 2k 扩展到 32k，factor 就是 16)
+        # beta_fast (对应论文中的β): 低频边界
+        # beta_slow (对应论文中的α): 高频边界，
+        # attn_factor: 注意力温度补偿，由于距离拉长导致注意力分布发散（变平缓），需要乘上一个系数让注意力重新“聚焦”
+        orig_max, factor, beta_fast, beta_slow, attn_factor = (
+            rope_scaling.get("original_max_position_embeddings", 2048),
+            rope_scaling.get("factor", 16),
+            rope_scaling.get("beta_fast", 32.0),
+            rope_scaling.get("beta_slow", 1.0),
+            rope_scaling.get("attention_factor", 1.0),
+        )
+        #当推理的长度大于原始训练长度时，才应用缩放。
+        if end > orig_max:
+            #反解高中低频阈值
+            inv_dim = lambda b : dim*(math.log(orig_max/(2*b*math.pi)))/(2*math.log(rope_base))
+            # 4. 计算高频区和低频区的维度切分点
+            # low: 不需要缩放的高频部分的最高索引
+            # high: 需要完全缩放的低频部分的最低索引
+            low , high =(max(0,math.floor(inv_dim(beta_fast))),min(dim//2-1,math.ceil(inv_dim(beta_slow)))
+                         )
+            #求出1-gamma，inv_dim 把 α、β 两个转数门槛反解成维度编号 low、high,然后让斜坡直接对维度编号 i 线性
+            ramp = torch.clamp(
+                (torch.arange(dim // 2, device=freqs.device).float() - low)
+                / max(high - low, 0.001),
+                0,
+                1,
+            )
+            freqs=freqs*(1-ramp+ramp/factor)
+        
+    # 7. 根据目标长度 end，生成位置索引向量 t
+    t = torch.arange(end, device=freqs.device)
+
+    # 8. 计算外积：将位置 t 与处理好的频率 freqs 相乘，得到每个位置的旋转角度 θ
+    freqs = torch.outer(t, freqs).float()
+
+    # 9. 计算 Cos 和 Sin，并应用注意力补偿系数 (attn_factor)
+    freqs_cos = torch.cat([torch.cos(freqs), torch.cos(freqs)], dim=-1) * attn_factor
+    freqs_sin = torch.cat([torch.sin(freqs), torch.sin(freqs)], dim=-1) * attn_factor
+    return freqs_cos, freqs_sin
+
+def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
+    def rotate_half(x):
+        #-x[..., x.shape[-1] // 2 :]取出x的后半段端，并且乘以一个-号
+        #x.shape[-1]取最后一个维度
+        return torch.cat(
+            (-x[..., x.shape[-1] // 2 :], x[..., : x.shape[-1] // 2]), dim=-1 
+        )
+
+    q_embed = (q * cos.unsqueeze(unsqueeze_dim)) + (
+        rotate_half(q) * sin.unsqueeze(unsqueeze_dim)
+    )
+    k_embed = (k * cos.unsqueeze(unsqueeze_dim)) + (
+        rotate_half(k) * sin.unsqueeze(unsqueeze_dim)
+    )
+    return q_embed, k_embed
+
+
+
+
+
+        
+
+
+     
+
+
+
 
 
