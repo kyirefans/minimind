@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 01 · GQA — 让 8 个 Q 头共享 2 个 KV 头</title>
+<style>
+  :root{
+    --ink:#111; --paper:#fffff8; --muted:#6b6b63; --rule:#e3e3d8;
+    --accent:#a00000; --code-bg:#f4f4ec; --ok:#1a7f37; --no:#a00000;
+  }
+  *{box-sizing:border-box}
+  html{font-size:17px}
+  body{
+    background:var(--paper); color:var(--ink);
+    font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Songti SC",serif;
+    line-height:1.55; margin:0; padding:4rem 1.5rem 6rem;
+  }
+  .wrap{max-width:43rem; margin:0 auto}
+  .kicker{font-variant:small-caps; letter-spacing:.08em; color:var(--muted); font-size:.95rem; margin:0 0 .3rem}
+  h1{font-size:2rem; line-height:1.15; margin:.1rem 0 .6rem; font-weight:600}
+  h2{font-size:1.32rem; margin:2.6rem 0 .6rem; font-weight:600}
+  h3{font-size:1.06rem; margin:1.6rem 0 .3rem; font-weight:600}
+  p{margin:.7rem 0}
+  a{color:var(--accent); text-decoration:none; border-bottom:1px solid #d9b9b9}
+  a:hover{background:#f7ecec}
+  .lede{font-size:1.12rem; color:#222}
+  .mission{
+    border-left:3px solid var(--accent); background:#fbf3f3;
+    padding:.7rem 1rem; margin:1.4rem 0; font-size:1rem;
+  }
+  code,kbd{font-family:"SF Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,monospace; font-size:.86em}
+  code{background:var(--code-bg); padding:.08em .35em; border-radius:3px}
+  pre{background:var(--code-bg); padding:1rem 1.1rem; border-radius:6px; overflow:auto; font-size:.82rem; line-height:1.5; border:1px solid var(--rule)}
+  pre code{background:none; padding:0}
+  .cmt{color:#7a7a70}
+  .sidenote{font-size:.84rem; color:var(--muted); border-left:2px solid var(--rule); padding-left:.8rem; margin:.8rem 0}
+  hr{border:none; border-top:1px solid var(--rule); margin:2.4rem 0}
+  .spectrum{display:flex; gap:.5rem; margin:1rem 0; text-align:center; font-size:.85rem}
+  .spectrum>div{flex:1; border:1px solid var(--rule); border-radius:6px; padding:.6rem .3rem; background:#fff}
+  .spectrum .big{font-size:1.05rem; font-weight:600; display:block}
+  .spectrum .you{border-color:var(--accent); background:#fbf3f3}
+  table{border-collapse:collapse; width:100%; margin:1rem 0; font-size:.9rem}
+  th,td{border:1px solid var(--rule); padding:.4rem .6rem; text-align:left}
+  th{background:#f4f4ec; font-weight:600}
+  .heads{display:flex; gap:3px; flex-wrap:wrap; margin:.5rem 0; font-size:.72rem}
+  .heads span{padding:.25rem .15rem; border-radius:4px; flex:1; text-align:center; min-width:2.2rem; color:#fff}
+  .g0{background:#3a6ea5}.g1{background:#a0552b}
+  .quiz{border:1px solid var(--rule); border-radius:8px; padding:1rem 1.2rem; margin:1.2rem 0; background:#fff}
+  .quiz p.q{font-weight:600; margin:.2rem 0 .6rem}
+  .opt{display:block; padding:.35rem .2rem; cursor:pointer}
+  .opt input{margin-right:.5rem}
+  .btn{font:inherit; font-size:.9rem; background:var(--ink); color:var(--paper); border:none; border-radius:5px; padding:.4rem .9rem; cursor:pointer; margin-top:.5rem}
+  .btn:hover{background:#333}
+  .fb{margin-top:.6rem; font-size:.92rem; min-height:1.2em}
+  .fb.ok{color:var(--ok)} .fb.no{color:var(--no)}
+  details{margin:1rem 0; background:#fff; border:1px solid var(--rule); border-radius:6px; padding:.4rem .9rem}
+  summary{cursor:pointer; font-weight:600}
+  .ask{background:#eef4ee; border-left:3px solid var(--ok); padding:.7rem 1rem; margin:2rem 0; font-size:.96rem}
+  footer{max-width:43rem; margin:3rem auto 0; padding-top:1.2rem; border-top:1px solid var(--rule); font-size:.9rem; color:var(--muted); display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap}
+  sup{color:var(--accent); font-size:.7rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <p class="kicker">从零手敲大模型 · Lesson 01 · 模型结构</p>
+  <h1>GQA：让 8 个 Q 头共享 2 个 KV 头</h1>
+  <p class="lede">这一课的目标只有一个：搞懂 <strong>Grouped-Query Attention</strong>，并能亲手写出把 2 个 KV 头“撑回” 8 个的那几行 <code>repeat_kv</code>。</p>
+
+  <div class="mission">
+    <strong>为什么是现在学这个？</strong> 翻开你的 <code>model/model.py</code> —— <code>num_attention_heads=8</code>，但 <code>num_key_value_heads=2</code>。
+    Q 头有 8 个、KV 头只有 2 个，这就是 GQA。MiniMind 路线下一步要敲的注意力模块，绕不开这个 2→8 的展开。
+  </div>
+
+  <h2>1 · 先问：为什么不让 Q、K、V 头数一样？</h2>
+  <p>标准多头注意力（MHA）里，Q、K、V 各有同样多的头。推理时为了不重复计算，你会把过去每个 token 的 K、V 缓存起来——这就是 <strong>KV cache</strong>。自回归生成每吐一个字，都要把整份 KV cache 从显存搬进计算单元。</p>
+  <p>瓶颈不在算力，在<strong>显存带宽</strong>：KV cache 越大、搬得越慢。而它的大小正比于 <strong>KV 头的数量</strong>。<sup>[1]</sup></p>
+  <p>于是有人走极端——<strong>MQA</strong>（Multi-Query Attention）：所有 Q 头只共享 <em>1</em> 个 KV 头，cache 砍到最小，解码飞快。代价是<strong>质量下降，且训练容易不稳</strong>。<sup>[1]</sup></p>
+  <p><strong>GQA 是中间路线</strong>：用“比 1 多、比 Q 头数少”的 KV 头数。<sup>[1]</sup> 论文原话是它能做到<em>“质量接近 MHA、速度接近 MQA”</em>。</p>
+
+  <div class="spectrum">
+    <div><span class="big">MHA</span>h_kv = h_q<br><span class="cmt">8 KV 头</span></div>
+    <div class="you"><span class="big">GQA ←你在这</span>1 &lt; h_kv &lt; h_q<br><span class="cmt">2 KV 头</span></div>
+    <div><span class="big">MQA</span>h_kv = 1<br><span class="cmt">1 KV 头</span></div>
+  </div>
+  <p class="sidenote">三者其实是同一个机制的三档：MHA 和 MQA 都只是 GQA 的特例（KV 头数取满 / 取 1）。写好了 GQA，另外两个免费送。</p>
+
+  <h2>2 · 关键数字：group size</h2>
+  <p>你的配置：<code>hidden_size=512</code>，<code>num_attention_heads=8</code>，所以 <code>head_dim = 512/8 = 64</code>。KV 头只有 2 个。</p>
+  <p>每个 KV 头要被几个 Q 头共享？这就是 <strong>group size</strong>：</p>
+  <pre><code>n_rep = num_attention_heads // num_key_value_heads
+      = 8 // 2
+      = 4   <span class="cmt"># 每个 KV 头服务 4 个 Q 头</span></code></pre>
+  <p>分组是<strong>连续</strong>的——前 4 个 Q 头共用 KV 头 0，后 4 个共用 KV 头 1：</p>
+  <div class="heads">
+    <span class="g0">Q0</span><span class="g0">Q1</span><span class="g0">Q2</span><span class="g0">Q3</span>
+    <span class="g1">Q4</span><span class="g1">Q5</span><span class="g1">Q6</span><span class="g1">Q7</span>
+  </div>
+  <div class="heads">
+    <span class="g0" style="flex:4">KV 头 0</span><span class="g1" style="flex:4">KV 头 1</span>
+  </div>
+
+  <h2>3 · 形状推导：省在哪、怎么对上</h2>
+  <p>注意力计算要求 Q 和 K 的“头”维度对得上。但 GQA 里 K、V 只投影出 2 个头，比 Q 少。所以分两步：</p>
+  <table>
+    <tr><th>张量</th><th>投影后 reshape 成</th><th>说明</th></tr>
+    <tr><td><code>Q</code></td><td><code>(B, T, 8, 64)</code></td><td>8 个头</td></tr>
+    <tr><td><code>K, V</code></td><td><code>(B, T, 2, 64)</code></td><td>只投影 2 个头 → KV 投影矩阵小了 <strong>75%</strong><sup>[2]</sup></td></tr>
+  </table>
+  <p>然后用 <code>repeat_kv</code> 把 K、V 的头维从 <strong>2 撑回 8</strong>，再去和 Q 做注意力。省的是 KV cache 和投影参数；撑开只发生在计算当下。</p>
+
+  <h3>MiniMind / LLaMA 的 repeat_kv（expand + reshape）</h3>
+  <pre><code>def repeat_kv(x, n_rep):
+    <span class="cmt"># x: (B, T, num_kv_heads, head_dim) = (B, T, 2, 64)</span>
+    B, T, num_kv_heads, head_dim = x.shape
+    if n_rep == 1:
+        return x
+    return (
+        x[:, :, :, None, :]                                <span class="cmt"># (B, T, 2, 1, 64)</span>
+         .expand(B, T, num_kv_heads, n_rep, head_dim)      <span class="cmt"># (B, T, 2, 4, 64) 广播，零拷贝</span>
+         .reshape(B, T, num_kv_heads * n_rep, head_dim)    <span class="cmt"># (B, T, 8, 64) 合并成 8 个头</span>
+    )</code></pre>
+  <p class="sidenote"><code>expand</code> 不真的复制数据（它是 stride=0 的视图）；真正物化成连续内存发生在 <code>reshape</code> 那一步。等价的 LLaMA 写法是一行 <code>K.repeat_interleave(n_rep, dim=头维)</code>。</p>
+
+  <h3>为什么不用普通的 repeat / tile？</h3>
+  <p>关键在<strong>顺序</strong>。<code>expand+reshape</code> 和 <code>repeat_interleave</code> 给的是<strong>连续</strong>分组 <code>[0,0,0,0, 1,1,1,1]</code>——和上面的图一致。<sup>[2]</sup></p>
+  <p>而普通的 <code>repeat</code>（tile）会把整块头重复，得到 <code>[0,1, 0,1, 0,1, 0,1]</code>，于是 KV 头 0 错配到 Q0、Q2、Q4、Q6——分组关系就乱了。</p>
+
+  <hr>
+
+  <h2>4 · 检验一下（凭记忆答，别翻上面）</h2>
+
+  <div class="quiz" id="q1">
+    <p class="q">Q1 · 8 个 Q 头、2 个 KV 头时，group size（<code>n_rep</code>）是多少？</p>
+    <label class="opt"><input type="radio" name="q1" value="4"> 4</label>
+    <label class="opt"><input type="radio" name="q1" value="2"> 2</label>
+    <label class="opt"><input type="radio" name="q1" value="8"> 8</label>
+    <label class="opt"><input type="radio" name="q1" value="1"> 1</label>
+    <button class="btn" onclick="check('q1','4','正确：8÷2=4，每个 KV 头服务 4 个 Q 头。','不对：group size = Q头数 ÷ KV头数 = 8÷2。')">检查</button>
+    <div class="fb"></div>
+  </div>
+
+  <div class="quiz" id="q2">
+    <p class="q">Q2 · GQA 主要是为了缩小推理时的什么？</p>
+    <label class="opt"><input type="radio" name="q2" value="a"> 键值缓存的显存占用</label>
+    <label class="opt"><input type="radio" name="q2" value="b"> 模型权重的参数总量</label>
+    <label class="opt"><input type="radio" name="q2" value="c"> 前向传播的计算开销</label>
+    <label class="opt"><input type="radio" name="q2" value="d"> 词表嵌入的存储空间</label>
+    <button class="btn" onclick="check('q2','a','正确：瓶颈是 KV cache 的显存带宽，它正比于 KV 头数。','再想想：算力不是瓶颈，搬运 KV cache 才是。')">检查</button>
+    <div class="fb"></div>
+  </div>
+
+  <div class="quiz" id="q3">
+    <p class="q">Q3 · 为什么用 expand+reshape（或 repeat_interleave）而不是普通 repeat？</p>
+    <label class="opt"><input type="radio" name="q3" value="a"> 让每个键值头对应连续的查询头</label>
+    <label class="opt"><input type="radio" name="q3" value="b"> 为了进一步压缩推理时显存占用</label>
+    <label class="opt"><input type="radio" name="q3" value="c"> 为了打乱各注意力头排列顺序</label>
+    <label class="opt"><input type="radio" name="q3" value="d"> 为了给模型引入更多可学习参数</label>
+    <button class="btn" onclick="check('q3','a','正确：要的是连续分组 [0,0,0,0,1,1,1,1]，普通 repeat 会变成交错的 [0,1,0,1,…]。','不是哦：两种写法显存/参数都一样，差别在“分组顺序”。')">检查</button>
+    <div class="fb"></div>
+  </div>
+
+  <details>
+    <summary>动手题 · 预测形状（点开看答案）</summary>
+    <p><code>K</code> 投影并 reshape 后是 <code>(B=1, T=4, num_kv_heads=2, head_dim=64)</code>。
+    用上面的 <code>repeat_kv(K, n_rep=4)</code> 之后，形状是？</p>
+    <p>👉 <strong><code>(1, 4, 8, 64)</code></strong> —— 只有“头”那一维从 2 变 8，其余不动。</p>
+  </details>
+
+  <div class="ask">
+    💬 <strong>卡住了就问我。</strong> 我是你的老师——无论是“expand 为什么零拷贝”“flash_attention 开了之后 repeat_kv 还要不要”还是“想现在就把这段写进 <code>model.py</code>”，直接说，我们当场拆。
+  </div>
+
+  <h2>读一份原始资料</h2>
+  <p>📌 <strong>首要来源（建议读 Abstract + §2）：</strong>
+  <a href="https://arxiv.org/abs/2305.13245" target="_blank">Ainslie et al. (2023), “GQA: Training Generalized Multi-Query Transformer Models from Multi-Head Checkpoints”, EMNLP 2023</a>。
+  这是 GQA 的出处，第一手定义最准。</p>
+
+  <hr>
+  <p style="font-size:.82rem;color:var(--muted)">
+    引用 ·
+    <sup>[1]</sup> <a href="https://arxiv.org/abs/2305.13245" target="_blank">GQA 论文 (arXiv:2305.13245)</a>：MQA 用单 KV 头大幅加速解码、但有质量下降；GQA 用“多于 1、少于 Q 头数”的 KV 头。
+    <sup>[2]</sup> <a href="https://medium.com/@saeed.mehrang/understanding-grouped-query-attention-a-practical-guide-with-pytorch-implementation-9e3f9f26bb79" target="_blank">Mehrang, GQA 的 PyTorch 实操指南</a>：KV 投影维度 = <code>num_kv_heads × head_dim</code>，用 <code>repeat_interleave</code> 保持连续分组。
+  </p>
+
+</div>
+
+<footer>
+  <span><strong>本课 · Lesson 01</strong> GQA</span>
+  <span>路线：MiniMind（结构对齐 Qwen3）</span>
+  <span>下一课（即将推出）：把 RoPE + GQA 拼进完整 Attention 模块</span>
+</footer>
+
+<script>
+function check(id, correct, okMsg, noMsg){
+  var box = document.getElementById(id);
+  var sel = box.querySelector('input:checked');
+  var fb = box.querySelector('.fb');
+  if(!sel){ fb.className='fb no'; fb.textContent='先选一个再检查~'; return; }
+  if(sel.value===correct){ fb.className='fb ok'; fb.textContent='✓ '+okMsg; }
+  else{ fb.className='fb no'; fb.textContent='✗ '+noMsg; }
+}
+</script>
+</body>
+</html>
