@@ -14,6 +14,12 @@ import torch.nn as nn
 # print(k)
 # t1 = torch.Tensor([[1,2,3],[1,2,3]])
 # t1=t1.transpose(0,1)
+#交换第一和第二维度
 # print(t1)
-
+# x = torch.tensor([[1,2,3],[4,5,6],[7,8,9]])
+# print(torch.triu(x))
+# print(torch.triu(x,diagonal=2))
+# x=torch.arange(1,7,1)
+# y = torch.reshape(x,(2,-1))
+# print(y)
 
